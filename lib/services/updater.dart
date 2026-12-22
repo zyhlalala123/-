@@ -119,19 +119,20 @@ class Updater {
   }
 
   /// Public community GitHub file accelerators (URL-prefix mirrors).
-  /// They are best-effort and can go offline at any time, so the downloader
-  /// always tries direct first and falls through the list on failure.
-  /// Every candidate is verified against the GitHub API's SHA-256 digest.
+  /// GitHub releases are downloaded through these domestic accelerators only,
+  /// because direct github.com is usually blocked/slow on mainland mobile
+  /// networks. They can go offline at any time, so all candidates are tried in
+  /// order and each is verified against the GitHub API's SHA-256 digest.
   static const List<String> _mirrors = [
     'https://gh-proxy.org/',
     'https://gh-proxy.com/',
-    'https://ghfast.top/',
     'https://ghproxy.net/',
+    'https://ghfast.top/',
     'https://ghproxy.homeboyc.cn/',
     'https://hub.gitmirror.com/',
   ];
 
-  /// Download the APK into the app's cache dir, trying direct + mirrors in
+  /// Download the APK into the app's cache dir, trying the accelerators in
   /// order, verifying SHA-256 against the GitHub release asset digest.
   /// Returns the local file path.
   Future<String> downloadApk(
@@ -181,7 +182,6 @@ class Updater {
             uri.host == 'objects.githubusercontent.com');
     if (!isGitHub) return [(url: apkUrl, label: '直连')];
     return [
-      (url: apkUrl, label: '直连'),
       for (final mirror in _mirrors)
         (
           url: '$mirror$apkUrl',
