@@ -1,0 +1,482 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+
+// Lightweight at-rest obfuscation for API keys. This is NOT cryptographic
+// encryption — it only stops casual file inspection; a rooted device can
+// still recover the values. A Keystore-backed solution would need a new
+// plugin, which this build deliberately avoids (Gradle offline constraint).
+const _obfMarker = 'obf:';
+const _obfSalt = 'rt_subtitle_v3';
+
+String _hide(String plain) {
+  if (plain.isEmpty) return '';
+  final bytes = utf8.encode(plain);
+  final masked = List<int>.generate(
+    bytes.length,
+    (i) => bytes[i] ^ _obfSalt.codeUnitAt(i % _obfSalt.length),
+  );
+  return '$_obfMarker${base64.encode(masked)}';
+}
+
+String _reveal(String stored) {
+  if (stored.isEmpty) return '';
+  if (!stored.startsWith(_obfMarker)) return stored; // legacy plaintext
+  try {
+    final raw = base64.decode(stored.substring(_obfMarker.length));
+    final bytes = List<int>.generate(
+      raw.length,
+      (i) => raw[i] ^ _obfSalt.codeUnitAt(i % _obfSalt.length),
+    );
+    return utf8.decode(bytes);
+  } catch (_) {
+    return '';
+  }
+}
+
+/// Translation API settings. Exposed in the UI so the user can point the app
+/// at any HTTP translation endpoint without a rebuild.
+///
+/// [urlTemplate] supports placeholders:
+///   {q}     -> URL-encoded source text
+///   {from}  -> source language code
+///   {to}    -> target language code
+///   {key}   -> apiKey value
+///   {email} -> MyMemory "de" email for a higher free quota
+///
+/// [resultPath] is a dot-separated path into the JSON response, e.g.
+/// "responseData.translatedText" for MyMemory, or "data.trans" for Youdao.
+/// Numeric segments index into JSON arrays, e.g. "0.0.0" for Google.
+/// Leave it empty to treat the whole response body as plain text.
+///
+/// [provider] selects the request protocol:
+///   generic   -> URL template + GET/POST form (MyMemory, Google, custom)
+///   microsoft -> Azure Translator F0: region endpoint, subscription-key
+///                header, JSON body [{"text":...}] (urlTemplate ignored)
+///
+/// [region] is the Azure resource region used by the microsoft provider,
+/// e.g. "eastasia" / "japaneast" / "westus".
+class TranslateSettings {
+  String name;
+  String provider; // generic / microsoft
+  String region; // Azure region for microsoft
+  String urlTemplate;
+  String resultPath;
+  String apiKey;
+  String email;
+  String from;
+  String to;
+  String method; // GET or POST (generic only)
+
+  TranslateSettings({
+    this.name = 'MyMemory（免费）',
+    this.provider = 'generic',
+    this.region = 'eastasia',
+    this.urlTemplate =
+        'https://api.mymemory.translated.net/get?q={q}&langpair={from}|{to}&de={email}',
+    this.resultPath = 'responseData.translatedText',
+    this.apiKey = '',
+    this.email = '',
+    this.from = 'en',
+    this.to = 'zh-CN',
+    this.method = 'GET',
+  });
+
+  TranslateSettings copyWith({
+    String? name,
+    String? provider,
+    String? region,
+    String? urlTemplate,
+    String? resultPath,
+    String? apiKey,
+    String? email,
+    String? from,
+    String? to,
+    String? method,
+  }) => TranslateSettings(
+        name: name ?? this.name,
+        provider: provider ?? this.provider,
+        region: region ?? this.region,
+        urlTemplate: urlTemplate ?? this.urlTemplate,
+        resultPath: resultPath ?? this.resultPath,
+        apiKey: apiKey ?? this.apiKey,
+        email: email ?? this.email,
+        from: from ?? this.from,
+        to: to ?? this.to,
+        method: method ?? this.method,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'provider': provider,
+        'region': region,
+        'urlTemplate': urlTemplate,
+        'resultPath': resultPath,
+        'apiKey': _hide(apiKey),
+        'email': email,
+        'from': from,
+        'to': to,
+        'method': method,
+      };
+
+  factory TranslateSettings.fromJson(Map<String, dynamic> m) => TranslateSettings(
+        name: m['name'] ?? 'MyMemory（免费）',
+        // Old saved configs have no provider/region -> stay on generic path.
+        provider: m['provider'] ?? 'generic',
+        region: m['region'] ?? 'eastasia',
+        urlTemplate: m['urlTemplate'] ??
+            'https://api.mymemory.translated.net/get?q={q}&langpair={from}|{to}&de={email}',
+        resultPath: m['resultPath'] ?? 'responseData.translatedText',
+        apiKey: _reveal(m['apiKey'] ?? ''),
+        email: m['email'] ?? '',
+        from: m['from'] ?? 'en',
+        to: m['to'] ?? 'zh-CN',
+        method: m['method'] ?? 'GET',
+      );
+
+  /// Language codes offered in the UI. Maps to the API's {from}/{to}.
+  static const Map<String, String> languages = {
+    '英语': 'en',
+    '韩语': 'ko',
+    '日语': 'ja',
+    '中文（简体）': 'zh-CN',
+    '中文（繁体）': 'zh-TW',
+    '法语': 'fr',
+    '德语': 'de',
+    '西班牙语': 'es',
+    '俄语': 'ru',
+  };
+
+  /// A few ready-made presets offered in the UI.
+  static final List<TranslateSettings> presets = [
+    TranslateSettings(
+      name: 'MyMemory（免费）',
+      urlTemplate:
+          'https://api.mymemory.translated.net/get?q={q}&langpair={from}|{to}&de={email}',
+      resultPath: 'responseData.translatedText',
+      from: 'en',
+      to: 'zh-CN',
+    ),
+    TranslateSettings(
+      name: '微软 Translator（F0 免费）',
+      provider: 'microsoft',
+      region: 'eastasia',
+      resultPath: '0.translations.0.text',
+      method: 'POST',
+      from: 'en',
+      to: 'zh-CN',
+    ),
+    TranslateSettings(
+      name: 'Google（非官方）',
+      urlTemplate:
+          'https://translate.googleapis.com/translate_a/single?client=gtx&sl={from}&tl={to}&dt=t&q={q}',
+      resultPath: '0.0.0',
+      from: 'en',
+      to: 'zh-CN',
+    ),
+    TranslateSettings(
+      name: '有道（需 key）',
+      urlTemplate:
+          'https://openapi.youdao.com/api?q={q}&from={from}&to={to}&appKey={key}',
+      resultPath: 'translation.0',
+      from: 'en',
+      to: 'zh-CN',
+    ),
+  ];
+}
+
+/// Subtitle overlay appearance settings. Pushed to the native service at
+/// runtime through a method channel, so changes apply immediately.
+class SubtitleStyle {
+  double fontSize; // sp
+  int textColorARGB;
+  int bgColorARGB;
+  double lineSpacing; // multiplier
+  String fontFamily; // normal / serif / monospace / bold
+
+  SubtitleStyle({
+    this.fontSize = 17,
+    this.textColorARGB = 0xFFFFFFFF,
+    this.bgColorARGB = 0xB2000000,
+    this.lineSpacing = 1.15,
+    this.fontFamily = 'normal',
+  });
+
+  SubtitleStyle copyWith({
+    double? fontSize,
+    int? textColorARGB,
+    int? bgColorARGB,
+    double? lineSpacing,
+    String? fontFamily,
+  }) => SubtitleStyle(
+        fontSize: fontSize ?? this.fontSize,
+        textColorARGB: textColorARGB ?? this.textColorARGB,
+        bgColorARGB: bgColorARGB ?? this.bgColorARGB,
+        lineSpacing: lineSpacing ?? this.lineSpacing,
+        fontFamily: fontFamily ?? this.fontFamily,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'fontSize': fontSize,
+        'textColorARGB': textColorARGB,
+        'bgColorARGB': bgColorARGB,
+        'lineSpacing': lineSpacing,
+        'fontFamily': fontFamily,
+      };
+
+  factory SubtitleStyle.fromJson(Map<String, dynamic> m) => SubtitleStyle(
+        fontSize: (m['fontSize'] as num?)?.toDouble() ?? 17,
+        textColorARGB: (m['textColorARGB'] as num?)?.toInt() ?? 0xFFFFFFFF,
+        bgColorARGB: (m['bgColorARGB'] as num?)?.toInt() ?? 0xB2000000,
+        lineSpacing: (m['lineSpacing'] as num?)?.toDouble() ?? 1.15,
+        fontFamily: m['fontFamily'] ?? 'normal',
+      );
+
+  Map<String, dynamic> toChannelArgs() => {
+        'fontSize': fontSize,
+        'textColor': textColorARGB,
+        'bgColor': bgColorARGB,
+        'lineSpacing': lineSpacing,
+        'fontFamily': fontFamily,
+      };
+}
+
+/// Online ASR settings. One settings object covers all supported providers;
+/// each provider reads only the credential fields it needs.
+///
+/// [provider]:
+///   baidu   -> apiKey (Bearer) or accessToken
+///   aliyun  -> appId (project Appkey) + apiKey (AccessKey ID) + secretKey (AccessKey Secret)
+///   tencent -> appId (AppID) + apiKey (SecretId) + secretKey (SecretKey)
+///   xfyun   -> appId (AppID) + apiKey (APIKey)
+///
+/// [mode]: auto -> try online, fall back to local on failure
+///         online -> online only, no local fallback
+///         local  -> local English model only
+class AsrSettings {
+  String provider; // baidu / aliyun / tencent / xfyun
+  String mode; // auto / online / local
+  String apiKey;
+  String accessToken;
+  String secretKey;
+  String appId;
+  String model;
+  String language; // language code hint, e.g. en / ja / ko / zh
+
+  AsrSettings({
+    this.provider = 'baidu',
+    this.mode = 'auto',
+    this.apiKey = '',
+    this.accessToken = '',
+    this.secretKey = '',
+    this.appId = '',
+    this.model = 'qianfan-asr-v1',
+    this.language = 'en',
+  });
+
+  /// Default engine model for a provider, shown as a placeholder in the UI.
+  static String defaultModel(String provider) => switch (provider) {
+        'tencent' => '16k_zh_en_2.0',
+        _ => 'qianfan-asr-v1',
+      };
+
+  AsrSettings copyWith({
+    String? provider,
+    String? mode,
+    String? apiKey,
+    String? accessToken,
+    String? secretKey,
+    String? appId,
+    String? model,
+    String? language,
+  }) => AsrSettings(
+        provider: provider ?? this.provider,
+        mode: mode ?? this.mode,
+        apiKey: apiKey ?? this.apiKey,
+        accessToken: accessToken ?? this.accessToken,
+        secretKey: secretKey ?? this.secretKey,
+        appId: appId ?? this.appId,
+        model: model ?? this.model,
+        language: language ?? this.language,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'provider': provider,
+        'mode': mode,
+        'apiKey': _hide(apiKey),
+        'accessToken': _hide(accessToken),
+        'secretKey': _hide(secretKey),
+        'appId': appId,
+        'model': model,
+        'language': language,
+      };
+
+  factory AsrSettings.fromJson(Map<String, dynamic> m) => AsrSettings(
+        provider: m['provider'] ?? 'baidu',
+        mode: m['mode'] ?? 'auto',
+        apiKey: _reveal(m['apiKey'] ?? ''),
+        accessToken: _reveal(m['accessToken'] ?? ''),
+        secretKey: _reveal(m['secretKey'] ?? ''),
+        appId: m['appId'] ?? '',
+        model: m['model'] ?? 'qianfan-asr-v1',
+        language: m['language'] ?? 'en',
+      );
+
+  /// Credentials required by the currently selected provider.
+  bool get hasCredential {
+    final p = provider.trim();
+    switch (p) {
+      case 'aliyun':
+      case 'tencent':
+        return appId.trim().isNotEmpty &&
+            apiKey.trim().isNotEmpty &&
+            secretKey.trim().isNotEmpty;
+      case 'xfyun':
+        return appId.trim().isNotEmpty && apiKey.trim().isNotEmpty;
+      case 'baidu':
+      default:
+        return apiKey.trim().isNotEmpty || accessToken.trim().isNotEmpty;
+    }
+  }
+
+  /// Human-readable label for the API key field in the UI.
+  String get apiKeyLabel {
+    switch (provider.trim()) {
+      case 'aliyun':
+        return 'AccessKey ID（阿里云）';
+      case 'tencent':
+        return 'SecretId（腾讯云）';
+      case 'xfyun':
+        return 'APIKey（讯飞）';
+      case 'baidu':
+      default:
+        return 'API Key（百度智能云，Bearer 鉴权）';
+    }
+  }
+}
+
+/// Where to check for app updates: a GitHub repository whose Releases hold the
+/// APK. The repository must be public so the app can read Releases without a
+/// token.
+class UpdateSettings {
+  String platform; // gitee / github
+  String owner; // user / org, e.g. "zyhlalala123"
+  String repo; // repository name, e.g. "simultaneous-interpretation"
+
+  UpdateSettings({
+    this.platform = 'github',
+    this.owner = 'zyhlalala123',
+    this.repo = 'simultaneous-interpretation',
+  });
+
+  bool get configured => owner.trim().isNotEmpty && repo.trim().isNotEmpty;
+
+  UpdateSettings copyWith({String? platform, String? owner, String? repo}) =>
+      UpdateSettings(
+        platform: platform ?? this.platform,
+        owner: owner ?? this.owner,
+        repo: repo ?? this.repo,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'platform': platform,
+        'owner': owner,
+        'repo': repo,
+      };
+
+  factory UpdateSettings.fromJson(Map<String, dynamic> m) => UpdateSettings(
+        platform: m['platform'] ?? 'github',
+        owner: m['owner'] ?? 'zyhlalala123',
+        repo: m['repo'] ?? 'simultaneous-interpretation',
+      );
+}
+
+/// File-backed store for both settings groups. Uses path_provider (already a
+/// dependency) instead of shared_preferences to avoid pulling in a plugin whose
+/// Gradle build needs network access.
+class AppSettings {
+  static const _kTranslate = 'translate_settings.json';
+  static const _kStyle = 'subtitle_style.json';
+  static const _kAsr = 'asr_settings.json';
+  static const _kUpdate = 'update_settings.json';
+
+  static Directory? _dir;
+
+  static Future<void> init() async {
+    _dir ??= await getApplicationDocumentsDirectory();
+  }
+
+  static Future<File> _file(String name) async => File('${_dir!.path}/$name');
+
+  static TranslateSettings loadTranslate() {
+    try {
+      final f = _fileSync(_kTranslate);
+      if (f == null || !f.existsSync()) return TranslateSettings();
+      return TranslateSettings.fromJson(jsonDecode(f.readAsStringSync()) as Map<String, dynamic>);
+    } catch (_) {
+      return TranslateSettings();
+    }
+  }
+
+  static Future<void> saveTranslate(TranslateSettings s) async {
+    final f = await _file(_kTranslate);
+    await f.writeAsString(jsonEncode(s.toJson()));
+  }
+
+  static SubtitleStyle loadStyle() {
+    try {
+      final f = _fileSync(_kStyle);
+      if (f == null || !f.existsSync()) return SubtitleStyle();
+      return SubtitleStyle.fromJson(jsonDecode(f.readAsStringSync()) as Map<String, dynamic>);
+    } catch (_) {
+      return SubtitleStyle();
+    }
+  }
+
+  static Future<void> saveStyle(SubtitleStyle s) async {
+    final f = await _file(_kStyle);
+    await f.writeAsString(jsonEncode(s.toJson()));
+  }
+
+  static AsrSettings loadAsr() {
+    try {
+      final f = _fileSync(_kAsr);
+      if (f == null || !f.existsSync()) return AsrSettings();
+      return AsrSettings.fromJson(jsonDecode(f.readAsStringSync()) as Map<String, dynamic>);
+    } catch (_) {
+      return AsrSettings();
+    }
+  }
+
+  static Future<void> saveAsr(AsrSettings s) async {
+    final f = await _file(_kAsr);
+    await f.writeAsString(jsonEncode(s.toJson()));
+  }
+
+  static UpdateSettings loadUpdate() {
+    try {
+      final f = _fileSync(_kUpdate);
+      if (f == null || !f.existsSync()) return UpdateSettings();
+      final s = UpdateSettings.fromJson(
+          jsonDecode(f.readAsStringSync()) as Map<String, dynamic>);
+      // One-time migration: users upgrading from the abandoned Gitee build
+      // still have gitee/zhus-horizon stored, or the short-lived repo name "-".
+      // Neither points at the active release repo any more.
+      if (s.platform == 'gitee' || s.repo == '-') return UpdateSettings();
+      return s;
+    } catch (_) {
+      return UpdateSettings();
+    }
+  }
+
+  static Future<void> saveUpdate(UpdateSettings s) async {
+    final f = await _file(_kUpdate);
+    await f.writeAsString(jsonEncode(s.toJson()));
+  }
+
+  static File? _fileSync(String name) {
+    if (_dir == null) return null;
+    return File('${_dir!.path}/$name');
+  }
+}
