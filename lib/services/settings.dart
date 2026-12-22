@@ -262,6 +262,17 @@ class SubtitleStyle {
 /// Online ASR settings. One settings object covers all supported providers;
 /// each provider reads only the credential fields it needs.
 ///
+/// Per-language guidance for configuring an Alibaba NLS project.
+/// NLS binds the ASR model to a project and its Appkey; see [AsrSettings.appKeys].
+class AliyunModelGuide {
+  final String label; // e.g. 日语
+  final String model; // model to pick in the console, e.g. 日语 16 kHz 模型
+  final String projectName; // suggested project name, e.g. subtitle-ja
+  final String sample; // sentence to test in the console's right-hand panel
+
+  const AliyunModelGuide(this.label, this.model, this.projectName, this.sample);
+}
+
 /// [provider]:
 ///   baidu   -> apiKey (Bearer) or accessToken
 ///   aliyun  -> appKeys[language] / appId (project Appkey) + apiKey (AccessKey ID)
@@ -271,8 +282,10 @@ class SubtitleStyle {
 ///
 /// Alibaba NLS ties the recognition model to the project Appkey and cannot
 /// switch models via an API parameter, so [appKeys] stores one Appkey per
-/// recognition language (e.g. 'en', 'ja', 'ko'). [appId] remains as the
-/// legacy/default fallback for older configs and other providers.
+/// recognition language (e.g. 'en', 'ja', 'ko'). [appProjectUrls] optionally
+/// stores the browser URL of each language's project-details page so the UI can
+/// jump straight to that project. [appId] remains as the legacy/default fallback
+/// for older configs and other providers.
 ///
 /// [mode]: auto -> try online, fall back to local on failure
 ///         online -> online only, no local fallback
@@ -285,6 +298,7 @@ class AsrSettings {
   String secretKey;
   String appId;
   Map<String, String> appKeys; // language code -> Alibaba project Appkey
+  Map<String, String> appProjectUrls; // language code -> console project URL
   String model;
   String language; // language code hint, e.g. en / ja / ko / zh
 
@@ -296,9 +310,40 @@ class AsrSettings {
     this.secretKey = '',
     this.appId = '',
     Map<String, String>? appKeys,
+    Map<String, String>? appProjectUrls,
     this.model = 'qianfan-asr-v1',
     this.language = 'en',
-  }) : appKeys = appKeys ?? const {};
+  })  : appKeys = appKeys ?? const {},
+        appProjectUrls = appProjectUrls ?? const {};
+
+  /// Console model / project guidance for a recognition language.
+  static const Map<String, AliyunModelGuide> aliyunModels = {
+    'en': AliyunModelGuide('英语', '英语 16 kHz 模型（如「英语-通用」）', 'subtitle-en',
+        'Hello, this is a test of English speech recognition.'),
+    'ja': AliyunModelGuide('日语', '日语 16 kHz 模型', 'subtitle-ja',
+        '今日はいい天気ですね。'),
+    'ko': AliyunModelGuide('韩语', '韩语 16 kHz 模型', 'subtitle-ko',
+        '오늘 날씨가 좋네요.'),
+    'zh-cn': AliyunModelGuide('中文（简体）', '中文普通话 16 kHz 模型', 'subtitle-zh',
+        '我们开始吧。'),
+    'zh-tw': AliyunModelGuide('中文（繁体）', '中文普通话 16 kHz 模型', 'subtitle-zh-tw',
+        '我們開始吧。'),
+    'fr': AliyunModelGuide('法语', '法语 16 kHz 模型', 'subtitle-fr',
+        'Bonjour, ceci est un test.'),
+    'de': AliyunModelGuide('德语', '德语 16 kHz 模型', 'subtitle-de',
+        'Hallo, das ist ein Test.'),
+    'es': AliyunModelGuide('西班牙语', '西班牙语 16 kHz 模型', 'subtitle-es',
+        'Hola, esto es una prueba.'),
+    'ru': AliyunModelGuide('俄语', '俄语 16 kHz 模型', 'subtitle-ru',
+        'Привет, это проверка.'),
+  };
+
+  static AliyunModelGuide aliyunGuideFor(String language) {
+    final k = language.trim().toLowerCase();
+    return aliyunModels[k] ??
+        AliyunModelGuide(language, '$language 16 kHz 模型', 'subtitle-$k',
+            'Hello, this is a test.');
+  }
 
   /// Appkey to use for [language] on Alibaba NLS. Per-language keys win.
   /// [appId] is only used as a fallback for legacy single-Appkey configs that
@@ -325,6 +370,23 @@ class AsrSettings {
     return copyWith(appKeys: next);
   }
 
+  /// Optional console project-details URL for [language] on Alibaba NLS.
+  String projectUrlFor(String language) =>
+      (appProjectUrls[language.trim().toLowerCase()] ?? '').trim();
+
+  /// Return a copy with the console project URL for [language] set to [url].
+  AsrSettings withProjectUrl(String language, String url) {
+    final k = language.trim().toLowerCase();
+    final next = Map<String, String>.from(appProjectUrls);
+    final v = url.trim();
+    if (v.isEmpty) {
+      next.remove(k);
+    } else {
+      next[k] = v;
+    }
+    return copyWith(appProjectUrls: next);
+  }
+
   /// Default engine model for a provider, shown as a placeholder in the UI.
   static String defaultModel(String provider) => switch (provider) {
         'tencent' => '16k_zh_en_2.0',
@@ -339,6 +401,7 @@ class AsrSettings {
     String? secretKey,
     String? appId,
     Map<String, String>? appKeys,
+    Map<String, String>? appProjectUrls,
     String? model,
     String? language,
   }) => AsrSettings(
@@ -349,6 +412,7 @@ class AsrSettings {
         secretKey: secretKey ?? this.secretKey,
         appId: appId ?? this.appId,
         appKeys: appKeys ?? this.appKeys,
+        appProjectUrls: appProjectUrls ?? this.appProjectUrls,
         model: model ?? this.model,
         language: language ?? this.language,
       );
@@ -361,20 +425,24 @@ class AsrSettings {
         'secretKey': _hide(secretKey),
         'appId': appId,
         'appKeys': appKeys,
+        'appProjectUrls': appProjectUrls,
         'model': model,
         'language': language,
       };
 
   factory AsrSettings.fromJson(Map<String, dynamic> m) {
-    final rawKeys = m['appKeys'];
-    final parsed = <String, String>{};
-    if (rawKeys is Map) {
-      rawKeys.forEach((k, v) {
-        final code = k.toString().trim().toLowerCase();
-        final key = v.toString().trim();
-        if (code.isNotEmpty && key.isNotEmpty) parsed[code] = key;
-      });
+    Map<String, String> parseMap(dynamic raw) {
+      final out = <String, String>{};
+      if (raw is Map) {
+        raw.forEach((k, v) {
+          final code = k.toString().trim().toLowerCase();
+          final val = v.toString().trim();
+          if (code.isNotEmpty && val.isNotEmpty) out[code] = val;
+        });
+      }
+      return out;
     }
+
     return AsrSettings(
       provider: m['provider'] ?? 'baidu',
       mode: m['mode'] ?? 'auto',
@@ -382,7 +450,8 @@ class AsrSettings {
       accessToken: _reveal(m['accessToken'] ?? ''),
       secretKey: _reveal(m['secretKey'] ?? ''),
       appId: m['appId'] ?? '',
-      appKeys: parsed,
+      appKeys: parseMap(m['appKeys']),
+      appProjectUrls: parseMap(m['appProjectUrls']),
       model: m['model'] ?? 'qianfan-asr-v1',
       language: m['language'] ?? 'en',
     );

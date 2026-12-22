@@ -184,6 +184,7 @@ class _HomePageState extends State<HomePage> {
   final _regionCtrl = TextEditingController();
   final _testCtrl = TextEditingController(text: 'Hello world, this is a test.');
   final _asrAppIdCtrl = TextEditingController();
+  final _asrProjectUrlCtrl = TextEditingController();
   final _asrKeyCtrl = TextEditingController();
   final _asrSecretCtrl = TextEditingController();
   final _asrTokenCtrl = TextEditingController();
@@ -241,6 +242,8 @@ class _HomePageState extends State<HomePage> {
     _regionCtrl.text = _ts.region;
     _asrAppIdCtrl.text =
         _asr.provider == 'aliyun' ? _asr.appKeyFor(_asr.language) : _asr.appId;
+    _asrProjectUrlCtrl.text =
+        _asr.provider == 'aliyun' ? _asr.projectUrlFor(_asr.language) : '';
     _asrKeyCtrl.text = _asr.apiKey;
     _asrSecretCtrl.text = _asr.secretKey;
     _asrTokenCtrl.text = _asr.accessToken;
@@ -326,6 +329,15 @@ class _HomePageState extends State<HomePage> {
     setState(() => _asr = mutator());
     _pipeline.applyAsrSettings(_asr);
     AppSettings.saveAsr(_asr);
+  }
+
+  /// Switching the Alibaba recognition language switches the *project* being
+  /// configured: Appkey and project URL inputs follow the selected language.
+  void _selectAliyunLanguage(String code) {
+    final c = code.trim().toLowerCase();
+    if (c.isEmpty || c == _asr.language.toLowerCase()) return;
+    _updateAsr(() => _asr.copyWith(language: c));
+    _syncControllers();
   }
 
   Future<void> _runAsrTest() async {
@@ -464,6 +476,7 @@ class _HomePageState extends State<HomePage> {
     _regionCtrl.dispose();
     _testCtrl.dispose();
     _asrAppIdCtrl.dispose();
+    _asrProjectUrlCtrl.dispose();
     _asrKeyCtrl.dispose();
     _asrSecretCtrl.dispose();
     _asrTokenCtrl.dispose();
@@ -720,6 +733,72 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// Languages offered as quick project tabs under Alibaba ASR settings.
+  List<String> _aliyunProjectCodes() {
+    final codes = <String>['en', 'ja', 'ko', 'zh-cn'];
+    for (final k in _asr.appKeys.keys) {
+      if (!codes.contains(k)) codes.add(k);
+    }
+    final cur = _asr.language.trim().toLowerCase();
+    if (cur.isNotEmpty && !codes.contains(cur)) codes.add(cur);
+    return codes;
+  }
+
+  /// Project setup guide that follows the currently selected ASR language.
+  /// Alibaba NLS binds the model to a project/Appkey, so each language has its
+  /// own project name, model and sample sentence.
+  Widget _buildAliyunProjectCard() {
+    final code = _asr.language.trim().toLowerCase();
+    final guide = AsrSettings.aliyunGuideFor(code);
+    final curKey = _asr.appKeyFor(code);
+    final curUrl = _asr.projectUrlFor(code);
+    const consoleUrl = 'https://nls-portal.console.aliyun.com/applist';
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: _C.surfaceField, borderRadius: _C.smallRadius),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('${guide.label}项目（$code）· ${guide.model}',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _C.teal)),
+          const SizedBox(height: 6),
+          Text('① 点下方「打开阿里云项目列表」，新建项目并命名 ${guide.projectName}（已有对应项目可跳过）。',
+              style: const TextStyle(fontSize: 11, color: _C.textSub, height: 1.45)),
+          Text('② 项目功能配置 → 语音识别 ASR「修改配置」→ 选【${guide.model}】→ 用右侧测试区念「${guide.sample}」→ 确认使用。',
+              style: const TextStyle(fontSize: 11, color: _C.textSub, height: 1.45)),
+          Text('③ 复制这个项目的 Appkey 填到下方；AccessKey 一套通用，不用重建。',
+              style: const TextStyle(fontSize: 11, color: _C.textSub, height: 1.45)),
+          const SizedBox(height: 6),
+          Text('注意：英文项目的 Appkey 不能用于${guide.label}识别，必须为每种语言单独建项目。',
+              style: const TextStyle(fontSize: 11, color: _C.gold, height: 1.4)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => _openLink(consoleUrl),
+                icon: const Icon(Icons.open_in_browser_rounded, size: 14),
+                label: const Text('打开阿里云项目列表', style: TextStyle(fontSize: 11)),
+              ),
+              if (curUrl.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: () => _openLink(curUrl),
+                  icon: const Icon(Icons.link_rounded, size: 14),
+                  label: Text('打开${guide.label}项目页', style: const TextStyle(fontSize: 11)),
+                ),
+            ],
+          ),
+          if (curKey.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text('当前 ${guide.label}项目 Appkey：${curKey.length > 8 ? "${curKey.substring(0, 8)}…" : curKey}',
+                style: const TextStyle(fontSize: 10, color: _C.teal)),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildAsrCard() {
     final providerLabel = {
       'baidu': '百度智能云', 'aliyun': '阿里云 ISI', 'tencent': '腾讯云 ASR V2', 'xfyun': '讯飞 rtasr',
@@ -739,7 +818,7 @@ class _HomePageState extends State<HomePage> {
         'title': '阿里云 · 智能语音交互 ISI（语音转写）',
         'console': 'nls-portal.console.aliyun.com/applist',
         'doc': 'help.aliyun.com/zh/isi/user-guide/websocket',
-        'steps': '阿里云的识别语言由【项目绑定的模型】决定，且不支持接口动态切换。请为每种语言建一个项目并选对应 16kHz 模型（如英语、日语、韩语），分别复制 Appkey 填到下方；AccessKey 只需一套（需 nls:CreateToken 权限），应用自动换取 Token。',
+        'steps': '识别语言由【项目绑定的模型】决定，不支持接口动态切换。下面先选语言，再按该语言的项目配置页建项目、选对应模型并复制 Appkey；一种语言一个项目，AccessKey 一套通用。',
       },
       'tencent': {
         'title': '腾讯云 · 语音识别 ASR V2（WebSocket）',
@@ -822,29 +901,125 @@ class _HomePageState extends State<HomePage> {
               style: TextStyle(fontSize: 11, color: _C.textSub)),
           const SizedBox(height: 12),
 
-          if (_asr.provider != 'baidu') ...[
+          if (_asr.provider == 'aliyun') ...[
+            const _FieldLabel('识别语言（对应一个阿里云项目）'),
+            const SizedBox(height: 6),
+            _buildLanguageDropdown(
+              label: '选择要配置的语言项目',
+              value: _asr.language,
+              onChanged: _selectAliyunLanguage,
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final code in _aliyunProjectCodes())
+                  ChoiceChip(
+                    label: Text('${AsrSettings.aliyunGuideFor(code).label}'
+                        '${_asr.appKeyFor(code).isNotEmpty ? ' ✓' : ''}'),
+                    selected: _asr.language.toLowerCase() == code,
+                    showCheckmark: false,
+                    backgroundColor: _C.surfaceField,
+                    selectedColor: _C.teal.withValues(alpha: 0.25),
+                    labelStyle: TextStyle(
+                      fontSize: 11,
+                      color: _asr.language.toLowerCase() == code ? _C.teal : _C.textSub,
+                    ),
+                    side: BorderSide.none,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => _selectAliyunLanguage(code),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            _buildAliyunProjectCard(),
+            const SizedBox(height: 10),
             TextField(
-              controller: _asrAppIdCtrl,
-              onChanged: (v) => _updateAsr(() => _asr.provider == 'aliyun'
-                  ? _asr.withAppKey(_asr.language, v)
-                  : _asr.copyWith(appId: v)),
-              decoration: InputDecoration(
-                labelText: _asr.provider == 'aliyun'
-                    ? 'Appkey（${_asr.language} 项目）'
-                    : 'AppID（${_asr.provider == 'tencent' ? '腾讯云' : '讯飞'}）',
-                hintText: _asr.provider == 'aliyun' ? '该识别语言对应项目的 Appkey' : null,
+              controller: _asrProjectUrlCtrl,
+              onChanged: (v) => _updateAsr(() => _asr.withProjectUrl(_asr.language, v)),
+              decoration: const InputDecoration(
+                labelText: '此项目的阿里云详情页网址（可选）',
+                hintText: '从浏览器地址栏复制，保存后可一键直达该项目',
               ),
             ),
             const SizedBox(height: 10),
-          ],
-          if (_asr.provider == 'aliyun') ...[
-            Text(
-              '已配置 Appkey 的语言：${_asr.appKeys.isEmpty ? "无（当前使用默认 Appkey）" : _asr.appKeys.keys.toList().join(' / ')}',
-              style: const TextStyle(fontSize: 11, color: _C.textSub),
+            TextField(
+              controller: _asrAppIdCtrl,
+              onChanged: (v) => _updateAsr(() => _asr.withAppKey(_asr.language, v)),
+              decoration: InputDecoration(
+                labelText: 'Appkey（${AsrSettings.aliyunGuideFor(_asr.language).label} ${_asr.language} 项目）',
+                hintText: '粘贴 ${AsrSettings.aliyunGuideFor(_asr.language).projectName} 项目的 Appkey',
+              ),
             ),
-            const SizedBox(height: 4),
-            const Text('切换识别语言会自动选用对应项目的 Appkey；需重新点「开始抓声」生效。',
-                style: TextStyle(fontSize: 11, color: _C.gold)),
+            if (_asr.appKeys.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              const _FieldLabel('已配置的多语言项目（点击切换）'),
+              const SizedBox(height: 4),
+              ..._asr.appKeys.keys.toList().map((code) {
+                final g = AsrSettings.aliyunGuideFor(code);
+                final key = _asr.appKeyFor(code);
+                return Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => _selectAliyunLanguage(code),
+                        child: Text(
+                          '${g.label}（$code）：${key.length > 8 ? "${key.substring(0, 8)}…" : key}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: _asr.language.toLowerCase() == code ? _C.teal : _C.text,
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      icon: const Icon(Icons.close_rounded, size: 14, color: _C.textSub),
+                      onPressed: () {
+                        _updateAsr(() => _asr.withAppKey(code, ''));
+                        _syncControllers();
+                      },
+                    ),
+                  ],
+                );
+              }),
+              const SizedBox(height: 4),
+              const Text('切换项目后需重新点「开始抓声」生效。',
+                  style: TextStyle(fontSize: 10, color: _C.gold)),
+            ],
+            const SizedBox(height: 10),
+          ] else ...[
+            if (_asr.provider != 'baidu') ...[
+              TextField(
+                controller: _asrAppIdCtrl,
+                onChanged: (v) => _updateAsr(() => _asr.copyWith(appId: v)),
+                decoration: InputDecoration(
+                  labelText: 'AppID（${_asr.provider == 'tencent' ? '腾讯云' : '讯飞'}）',
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            Row(
+              children: [
+                if (_asr.provider == 'baidu' || _asr.provider == 'tencent')
+                  Expanded(
+                    child: TextField(
+                      controller: _asrModelCtrl,
+                      onChanged: (v) => _updateAsr(() => _asr.copyWith(model: v)),
+                      decoration: const InputDecoration(labelText: '模型'),
+                    ),
+                  ),
+                if (_asr.provider == 'baidu' || _asr.provider == 'tencent') const SizedBox(width: 8),
+                Expanded(child: _buildLanguageDropdown(
+                  label: '识别语言',
+                  value: _asr.language,
+                  onChanged: (v) => _updateAsr(() => _asr.copyWith(language: v)),
+                )),
+              ],
+            ),
             const SizedBox(height: 10),
           ],
           TextField(
@@ -873,29 +1048,6 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(height: 10),
           ],
-          Row(
-            children: [
-              if (_asr.provider == 'baidu' || _asr.provider == 'tencent')
-                Expanded(
-                  child: TextField(
-                    controller: _asrModelCtrl,
-                    onChanged: (v) => _updateAsr(() => _asr.copyWith(model: v)),
-                    decoration: const InputDecoration(labelText: '模型'),
-                  ),
-                ),
-              if (_asr.provider == 'baidu' || _asr.provider == 'tencent') const SizedBox(width: 8),
-              Expanded(child: _buildLanguageDropdown(
-                label: '识别语言',
-                value: _asr.language,
-                onChanged: (v) {
-                  _updateAsr(() => _asr.copyWith(language: v));
-                  if (_asr.provider == 'aliyun') {
-                    _asrAppIdCtrl.text = _asr.appKeyFor(v);
-                  }
-                },
-              )),
-            ],
-          ),
           const SizedBox(height: 14),
           SizedBox(
             width: double.infinity,
