@@ -66,6 +66,7 @@ class CaptionPipeline {
     required this.onStateChanged,
     TranslateSettings? translateSettings,
   }) : _translator = Translator(settings: translateSettings) {
+    _translator.onDiag = _log;
     _control.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'onCaptureState':
@@ -132,9 +133,10 @@ class CaptionPipeline {
   Future<String> testTranslate(String text) async {
     if (text.trim().isEmpty) return '请输入要测试的文字';
     try {
-      return await _translator.translate(text);
+      return await _translator.translateStrict(text);
     } catch (e) {
-      return '调用失败: $e';
+      _log('翻译测试失败: $e');
+      return '翻译失败: $e';
     }
   }
 
@@ -417,14 +419,20 @@ class CaptionPipeline {
       return;
     }
 
-    _translator.translate(entry.original).then((translated) {
+    // Failed translations are never cached: once credentials are fixed, the
+    // same line can be translated immediately instead of staying stuck as
+    // original text for the rest of the session.
+    _translator.translateStrict(entry.original).then((translated) {
       entry.translated = translated;
       if (_translationCache.length > 200) _translationCache.clear();
       _translationCache[key] = translated;
       onCaption(entry.original, translated, true);
       _renderWall();
     }).catchError((e) {
-      onError('翻译失败: $e');
+      _log('翻译失败: $e');
+      entry.translated = entry.original;
+      onCaption(entry.original, entry.original, true);
+      _renderWall();
     });
   }
 

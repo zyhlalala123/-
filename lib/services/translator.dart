@@ -16,44 +16,105 @@ import 'settings.dart';
 ///
 /// Response parsing is shared: [TranslateSettings.resultPath] walks the decoded
 /// JSON (dot path, numeric segments index lists); empty means plain text.
+class TranslationException implements Exception {
+  final String message;
+  TranslationException(this.message);
+  @override
+  String toString() => message;
+}
+
 class Translator {
   final http.Client _client = http.Client();
   TranslateSettings settings;
+  void Function(String)? onDiag;
 
-  Translator({TranslateSettings? settings})
+  Translator({TranslateSettings? settings, this.onDiag})
       : settings = settings ?? TranslateSettings();
 
   /// Update the active endpoint at runtime.
   void configure(TranslateSettings s) => settings = s;
 
+  /// Translate for live captions: on any failure keep the original caption
+  /// visible and report the exact reason through [onDiag].
   Future<String> translate(String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return '';
-
     try {
-      final response = switch (settings.provider) {
+      return await translateStrict(trimmed);
+    } on TranslationException catch (e) {
+      onDiag?.call('翻译失败: ${e.message}');
+      return trimmed;
+    } catch (e) {
+      onDiag?.call('翻译异常: ${e.runtimeType} $e');
+      return trimmed;
+    }
+  }
+
+  /// Translate and throw [TranslationException] with a concrete reason.
+  /// Used by the UI's "test" button so failures are never mistaken for a
+  /// service that simply returned the original text.
+  Future<String> translateStrict(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return '';
+
+    final http.Response response;
+    try {
+      response = switch (settings.provider) {
         'microsoft' => await _translateMicrosoft(trimmed),
         'baidu' => await _translateBaidu(trimmed),
         _ => await _translateGeneric(trimmed),
       };
+    } on Exception catch (e) {
+      throw TranslationException('请求失败 $e');
+    }
 
-      if (response.statusCode != 200) return trimmed;
+    if (response.statusCode != 200) {
+      throw TranslationException(
+          'HTTP ${response.statusCode} ${_snippet(response.body)}');
+    }
 
-      final body = response.body;
-      final result = settings.resultPath.trim().isEmpty
-          ? body
-          : _extract(jsonDecode(body), settings.resultPath.trim());
-      final cleaned = result
-          .replaceAll('MYMEMORY WARNING', '')
-          .replaceAll(RegExp(r'\s+'), ' ')
-          .trim();
-      // Baidu returns HTTP 200 with an error_code JSON on auth/quota errors;
-      // an empty extraction would otherwise wipe out the original caption.
-      return cleaned.isEmpty ? trimmed : cleaned;
+    final body = response.body;
+    _checkApiError(body);
+
+    final path = settings.resultPath.trim();
+    final result = path.isEmpty ? body : _extract(jsonDecode(body), path);
+    final cleaned = result
+        .replaceAll('MYMEMORY WARNING', '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleaned.isEmpty) {
+      throw TranslationException('译文为空（path=$path，响应 ${_snippet(body)}）');
+    }
+    return cleaned;
+  }
+
+  /// Baidu returns HTTP 200 with error_code on sign/quota failures; MyMemory
+  /// embeds responseStatus/responseDetails in an HTTP 200 JSON body.
+  void _checkApiError(String body) {
+    final p = settings.provider;
+    if (p != 'baidu' && !(p == 'generic' && settings.urlTemplate.contains('mymemory'))) {
+      return;
+    }
+    try {
+      final d = jsonDecode(body);
+      if (d is! Map) return;
+      final errCode = d['error_code'];
+      if (errCode != null && errCode.toString() != '0') {
+        throw TranslationException('百度错误 $errCode: ${d['error_msg'] ?? ''}');
+      }
+      final status = d['responseStatus'];
+      if (status != null && status.toString() != '200') {
+        throw TranslationException('MyMemory 错误 $status: ${d['responseDetails'] ?? ''}');
+      }
+    } on TranslationException {
+      rethrow;
     } catch (_) {
-      return trimmed;
+      // Non-JSON or unexpected shape: let resultPath extraction report it.
     }
   }
+
+  static String _snippet(String s) =>
+      s.replaceAll(RegExp(r'\s+'), ' ').trim().substring(0, s.length > 160 ? 160 : s.length);
 
   /// MyMemory / Google / user-defined endpoints: placeholders in the URL,
   /// form-encoded body for POST. Kept exactly as before for compatibility.
