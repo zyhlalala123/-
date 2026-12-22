@@ -749,8 +749,10 @@ class OnlineAsr {
     void log(String m) => onDiag?.call('$tag$m');
     switch (s.provider) {
       case 'aliyun':
+        final key = s.appKeyFor(s.language);
+        log('识别语言=${s.language}，使用 Appkey=${key.isEmpty ? '(未配置)' : '${key.substring(0, key.length < 8 ? key.length : 8)}…'}');
         return AliyunAsr(
-          appKey: s.appId.trim(),
+          appKey: key,
           accessKeyId: s.apiKey.trim(),
           accessKeySecret: s.secretKey.trim(),
           onResult: onResult,

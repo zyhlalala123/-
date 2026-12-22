@@ -239,7 +239,8 @@ class _HomePageState extends State<HomePage> {
     _transAppIdCtrl.text = _ts.appId;
     _emailCtrl.text = _ts.email;
     _regionCtrl.text = _ts.region;
-    _asrAppIdCtrl.text = _asr.appId;
+    _asrAppIdCtrl.text =
+        _asr.provider == 'aliyun' ? _asr.appKeyFor(_asr.language) : _asr.appId;
     _asrKeyCtrl.text = _asr.apiKey;
     _asrSecretCtrl.text = _asr.secretKey;
     _asrTokenCtrl.text = _asr.accessToken;
@@ -738,7 +739,7 @@ class _HomePageState extends State<HomePage> {
         'title': '阿里云 · 智能语音交互 ISI（语音转写）',
         'console': 'nls-portal.console.aliyun.com/applist',
         'doc': 'help.aliyun.com/zh/isi/user-guide/websocket',
-        'steps': '控制台创建项目并配置【英文/多语种模型】，复制项目 Appkey；再到 RAM 控制台创建 AccessKey（需 nls:CreateToken 权限）。应用会自动用 AccessKey 换取 Token，无需手填。',
+        'steps': '阿里云的识别语言由【项目绑定的模型】决定，且不支持接口动态切换。请为每种语言建一个项目并选对应 16kHz 模型（如英语、日语、韩语），分别复制 Appkey 填到下方；AccessKey 只需一套（需 nls:CreateToken 权限），应用自动换取 Token。',
       },
       'tencent': {
         'title': '腾讯云 · 语音识别 ASR V2（WebSocket）',
@@ -824,10 +825,26 @@ class _HomePageState extends State<HomePage> {
           if (_asr.provider != 'baidu') ...[
             TextField(
               controller: _asrAppIdCtrl,
-              onChanged: (v) => _updateAsr(() => _asr.copyWith(appId: v)),
-              decoration: InputDecoration(labelText: _asr.provider == 'aliyun'
-                  ? 'Appkey（阿里云项目）' : 'AppID（${_asr.provider == 'tencent' ? '腾讯云' : '讯飞'}）'),
+              onChanged: (v) => _updateAsr(() => _asr.provider == 'aliyun'
+                  ? _asr.withAppKey(_asr.language, v)
+                  : _asr.copyWith(appId: v)),
+              decoration: InputDecoration(
+                labelText: _asr.provider == 'aliyun'
+                    ? 'Appkey（${_asr.language} 项目）'
+                    : 'AppID（${_asr.provider == 'tencent' ? '腾讯云' : '讯飞'}）',
+                hintText: _asr.provider == 'aliyun' ? '该识别语言对应项目的 Appkey' : null,
+              ),
             ),
+            const SizedBox(height: 10),
+          ],
+          if (_asr.provider == 'aliyun') ...[
+            Text(
+              '已配置 Appkey 的语言：${_asr.appKeys.isEmpty ? "无（当前使用默认 Appkey）" : _asr.appKeys.keys.toList().join(' / ')}',
+              style: const TextStyle(fontSize: 11, color: _C.textSub),
+            ),
+            const SizedBox(height: 4),
+            const Text('切换识别语言会自动选用对应项目的 Appkey；需重新点「开始抓声」生效。',
+                style: TextStyle(fontSize: 11, color: _C.gold)),
             const SizedBox(height: 10),
           ],
           TextField(
@@ -870,7 +887,12 @@ class _HomePageState extends State<HomePage> {
               Expanded(child: _buildLanguageDropdown(
                 label: '识别语言',
                 value: _asr.language,
-                onChanged: (v) => _updateAsr(() => _asr.copyWith(language: v)),
+                onChanged: (v) {
+                  _updateAsr(() => _asr.copyWith(language: v));
+                  if (_asr.provider == 'aliyun') {
+                    _asrAppIdCtrl.text = _asr.appKeyFor(v);
+                  }
+                },
               )),
             ],
           ),

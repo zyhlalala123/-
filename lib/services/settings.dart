@@ -264,9 +264,15 @@ class SubtitleStyle {
 ///
 /// [provider]:
 ///   baidu   -> apiKey (Bearer) or accessToken
-///   aliyun  -> appId (project Appkey) + apiKey (AccessKey ID) + secretKey (AccessKey Secret)
+///   aliyun  -> appKeys[language] / appId (project Appkey) + apiKey (AccessKey ID)
+///              + secretKey (AccessKey Secret)
 ///   tencent -> appId (AppID) + apiKey (SecretId) + secretKey (SecretKey)
 ///   xfyun   -> appId (AppID) + apiKey (APIKey)
+///
+/// Alibaba NLS ties the recognition model to the project Appkey and cannot
+/// switch models via an API parameter, so [appKeys] stores one Appkey per
+/// recognition language (e.g. 'en', 'ja', 'ko'). [appId] remains as the
+/// legacy/default fallback for older configs and other providers.
 ///
 /// [mode]: auto -> try online, fall back to local on failure
 ///         online -> online only, no local fallback
@@ -278,6 +284,7 @@ class AsrSettings {
   String accessToken;
   String secretKey;
   String appId;
+  Map<String, String> appKeys; // language code -> Alibaba project Appkey
   String model;
   String language; // language code hint, e.g. en / ja / ko / zh
 
@@ -288,9 +295,35 @@ class AsrSettings {
     this.accessToken = '',
     this.secretKey = '',
     this.appId = '',
+    Map<String, String>? appKeys,
     this.model = 'qianfan-asr-v1',
     this.language = 'en',
-  });
+  }) : appKeys = appKeys ?? const {};
+
+  /// Appkey to use for [language] on Alibaba NLS. Per-language keys win.
+  /// [appId] is only used as a fallback for legacy single-Appkey configs that
+  /// have no per-language map yet — once per-language keys are in use, never
+  /// silently reuse a wrong-language project (that yields homophone garbage).
+  String appKeyFor(String language) {
+    final k = language.trim().toLowerCase();
+    final v = (appKeys[k] ?? '').trim();
+    if (v.isNotEmpty) return v;
+    return appKeys.isEmpty ? appId.trim() : '';
+  }
+
+  /// Return a copy with the Appkey for [language] set to [key]. Clearing the
+  /// key removes that language's entry so the fallback applies again.
+  AsrSettings withAppKey(String language, String key) {
+    final k = language.trim().toLowerCase();
+    final next = Map<String, String>.from(appKeys);
+    final v = key.trim();
+    if (v.isEmpty) {
+      next.remove(k);
+    } else {
+      next[k] = v;
+    }
+    return copyWith(appKeys: next);
+  }
 
   /// Default engine model for a provider, shown as a placeholder in the UI.
   static String defaultModel(String provider) => switch (provider) {
@@ -305,6 +338,7 @@ class AsrSettings {
     String? accessToken,
     String? secretKey,
     String? appId,
+    Map<String, String>? appKeys,
     String? model,
     String? language,
   }) => AsrSettings(
@@ -314,6 +348,7 @@ class AsrSettings {
         accessToken: accessToken ?? this.accessToken,
         secretKey: secretKey ?? this.secretKey,
         appId: appId ?? this.appId,
+        appKeys: appKeys ?? this.appKeys,
         model: model ?? this.model,
         language: language ?? this.language,
       );
@@ -325,26 +360,42 @@ class AsrSettings {
         'accessToken': _hide(accessToken),
         'secretKey': _hide(secretKey),
         'appId': appId,
+        'appKeys': appKeys,
         'model': model,
         'language': language,
       };
 
-  factory AsrSettings.fromJson(Map<String, dynamic> m) => AsrSettings(
-        provider: m['provider'] ?? 'baidu',
-        mode: m['mode'] ?? 'auto',
-        apiKey: _reveal(m['apiKey'] ?? ''),
-        accessToken: _reveal(m['accessToken'] ?? ''),
-        secretKey: _reveal(m['secretKey'] ?? ''),
-        appId: m['appId'] ?? '',
-        model: m['model'] ?? 'qianfan-asr-v1',
-        language: m['language'] ?? 'en',
-      );
+  factory AsrSettings.fromJson(Map<String, dynamic> m) {
+    final rawKeys = m['appKeys'];
+    final parsed = <String, String>{};
+    if (rawKeys is Map) {
+      rawKeys.forEach((k, v) {
+        final code = k.toString().trim().toLowerCase();
+        final key = v.toString().trim();
+        if (code.isNotEmpty && key.isNotEmpty) parsed[code] = key;
+      });
+    }
+    return AsrSettings(
+      provider: m['provider'] ?? 'baidu',
+      mode: m['mode'] ?? 'auto',
+      apiKey: _reveal(m['apiKey'] ?? ''),
+      accessToken: _reveal(m['accessToken'] ?? ''),
+      secretKey: _reveal(m['secretKey'] ?? ''),
+      appId: m['appId'] ?? '',
+      appKeys: parsed,
+      model: m['model'] ?? 'qianfan-asr-v1',
+      language: m['language'] ?? 'en',
+    );
+  }
 
   /// Credentials required by the currently selected provider.
   bool get hasCredential {
     final p = provider.trim();
     switch (p) {
       case 'aliyun':
+        return appKeyFor(language).isNotEmpty &&
+            apiKey.trim().isNotEmpty &&
+            secretKey.trim().isNotEmpty;
       case 'tencent':
         return appId.trim().isNotEmpty &&
             apiKey.trim().isNotEmpty &&
