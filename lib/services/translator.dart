@@ -108,7 +108,7 @@ class Translator {
           if (errCode.toString() == '58001') {
             msg += '；请依次核对：①「总览→我的服务」已开通【通用翻译 API】（不是大模型文本翻译）；'
                 '② APPID（纯数字）与密钥来自「开发者信息」同一页且未重置错配；'
-                '③「目标语言」选「中文（简体）」';
+                '③「源语言」与识别语言一致（en / ja / ko），「目标语言」选「中文（简体）」';
           }
         }
         throw TranslationException(msg);
@@ -224,20 +224,20 @@ class Translator {
         _ => code,
       };
 
-  /// Baidu uses zh / cht where the UI uses zh-CN / zh-TW. Normalize regional
-  /// variants (zh-cn, zh-Hans, zh_CN, ...) because Baidu rejects locale codes
-  /// with 58001 INVALID_TO_PARAM.
+  /// Baidu uses its own language codes, NOT ISO 639-1: ja -> jp, ko -> kor,
+  /// fr -> fra, es -> spa, zh-CN -> zh, zh-TW -> cht. Passing ISO codes makes
+  /// Baidu reject the language with 58001 INVALID_TO_PARAM.
   String _baiduLang(String code) {
     final k = code.trim().toLowerCase().replaceAll('_', '-');
     return switch (k) {
       'zh' || 'zh-cn' || 'zh-hans' || 'zh-sg' || 'cmn' => 'zh',
       'cht' || 'zh-tw' || 'zh-hk' || 'zh-mo' || 'zh-hant' => 'cht',
       'en' || 'en-us' || 'en-gb' => 'en',
-      'ja' || 'ja-jp' => 'ja',
-      'ko' || 'ko-kr' => 'ko',
-      'fr' || 'fr-fr' => 'fr',
+      'ja' || 'jp' || 'ja-jp' => 'jp',
+      'ko' || 'kor' || 'ko-kr' => 'kor',
+      'fr' || 'fra' || 'fr-fr' => 'fra',
+      'es' || 'spa' || 'es-es' => 'spa',
       'de' || 'de-de' => 'de',
-      'es' || 'es-es' => 'es',
       'ru' || 'ru-ru' => 'ru',
       _ => code.trim(),
     };
