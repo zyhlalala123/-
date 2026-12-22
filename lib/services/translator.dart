@@ -64,6 +64,8 @@ class Translator {
         'baidu' => await _translateBaidu(trimmed),
         _ => await _translateGeneric(trimmed),
       };
+    } on TranslationException {
+      rethrow;
     } on Exception catch (e) {
       throw TranslationException('请求失败 $e');
     }
@@ -100,7 +102,16 @@ class Translator {
       if (d is! Map) return;
       final errCode = d['error_code'];
       if (errCode != null && errCode.toString() != '0') {
-        throw TranslationException('百度错误 $errCode: ${d['error_msg'] ?? ''}');
+        var msg = '百度错误 $errCode: ${d['error_msg'] ?? ''}';
+        if (p == 'baidu') {
+          msg += '（实际发送 from=${_baiduLang(settings.from)}, to=${_baiduLang(settings.to)}）';
+          if (errCode.toString() == '58001') {
+            msg += '；请依次核对：①「总览→我的服务」已开通【通用翻译 API】（不是大模型文本翻译）；'
+                '② APPID（纯数字）与密钥来自「开发者信息」同一页且未重置错配；'
+                '③「目标语言」选「中文（简体）」';
+          }
+        }
+        throw TranslationException(msg);
       }
       final status = d['responseStatus'];
       if (status != null && status.toString() != '200') {
@@ -185,12 +196,20 @@ class Translator {
   Future<http.Response> _translateBaidu(String text) async {
     final appId = settings.appId.trim();
     final secret = settings.apiKey.trim();
+    final from = _baiduLang(settings.from);
+    final to = _baiduLang(settings.to);
+    if (to.isEmpty || to == 'auto') {
+      throw TranslationException('百度目标语言不能为 auto，请选择「中文（简体）」');
+    }
+    if (from == to) {
+      throw TranslationException('百度源语言与目标语言不能相同（$from → $to）');
+    }
     final salt = DateTime.now().microsecondsSinceEpoch.toString();
     final sign = md5.convert(utf8.encode('$appId$text$salt$secret')).toString();
     final uri = Uri.https('fanyi-api.baidu.com', '/api/trans/vip/translate', {
       'q': text,
-      'from': _baiduLang(settings.from),
-      'to': _baiduLang(settings.to),
+      'from': from,
+      'to': to,
       'appid': appId,
       'salt': salt,
       'sign': sign,
@@ -205,12 +224,24 @@ class Translator {
         _ => code,
       };
 
-  /// Baidu uses zh / cht where the UI uses zh-CN / zh-TW.
-  String _baiduLang(String code) => switch (code) {
-        'zh-CN' => 'zh',
-        'zh-TW' => 'cht',
-        _ => code,
-      };
+  /// Baidu uses zh / cht where the UI uses zh-CN / zh-TW. Normalize regional
+  /// variants (zh-cn, zh-Hans, zh_CN, ...) because Baidu rejects locale codes
+  /// with 58001 INVALID_TO_PARAM.
+  String _baiduLang(String code) {
+    final k = code.trim().toLowerCase().replaceAll('_', '-');
+    return switch (k) {
+      'zh' || 'zh-cn' || 'zh-hans' || 'zh-sg' || 'cmn' => 'zh',
+      'cht' || 'zh-tw' || 'zh-hk' || 'zh-mo' || 'zh-hant' => 'cht',
+      'en' || 'en-us' || 'en-gb' => 'en',
+      'ja' || 'ja-jp' => 'ja',
+      'ko' || 'ko-kr' => 'ko',
+      'fr' || 'fr-fr' => 'fr',
+      'de' || 'de-de' => 'de',
+      'es' || 'es-es' => 'es',
+      'ru' || 'ru-ru' => 'ru',
+      _ => code.trim(),
+    };
+  }
 
   /// Walk a dot-separated path through a decoded JSON value. Numeric segments
   /// index into lists; named segments look up map keys.
