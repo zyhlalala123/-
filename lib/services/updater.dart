@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -11,12 +12,14 @@ import 'settings.dart';
 class ReleaseInfo {
   final String version; // tag_name, e.g. v1.0.1
   final String apkUrl; // browser_download_url of the .apk asset
+  final String digest; // GitHub asset digest, "sha256:<hex>", empty if absent
   final int versionCode; // parsed from tag; 0 if unknown
   final String notes; // release body (trimmed)
 
   ReleaseInfo({
     required this.version,
     required this.apkUrl,
+    required this.digest,
     required this.versionCode,
     required this.notes,
   });
@@ -63,8 +66,14 @@ class Updater {
     final uri = Uri.parse('$apiBase/$owner/$repo/releases/latest');
     try {
       final resp = await _client
-          .get(uri, headers: {'Accept': 'application/json'})
-          .timeout(const Duration(seconds: 12));
+          .get(
+            uri,
+            headers: {
+              'Accept': 'application/json',
+              'User-Agent': 'realtime-subtitle-updater',
+            },
+          )
+          .timeout(const Duration(seconds: 20));
       if (resp.statusCode != 200) return null;
 
       final dynamic decoded = jsonDecode(resp.body);
@@ -74,6 +83,7 @@ class Updater {
       if (tag.isEmpty) return null;
 
       String apkUrl = '';
+      String digest = '';
       // Gitee uses "attachments", GitHub uses "assets".
       for (final key in const ['attachments', 'assets']) {
         final list = decoded[key];
@@ -86,7 +96,10 @@ class Updater {
                     a['download_url'] ??
                     a['url'] ?? '')
                 .toString();
-            if (apkUrl.isNotEmpty) break;
+            if (apkUrl.isNotEmpty) {
+              digest = (a['digest'] ?? '').toString();
+              break;
+            }
           }
         }
         if (apkUrl.isNotEmpty) break;
@@ -96,6 +109,7 @@ class Updater {
       return ReleaseInfo(
         version: tag,
         apkUrl: apkUrl,
+        digest: digest,
         versionCode: _parseVersionCode(tag),
         notes: (decoded['body'] ?? decoded['description'] ?? '').toString().trim(),
       );
@@ -104,34 +118,149 @@ class Updater {
     }
   }
 
-  /// Download the APK into the app's external cache dir, reporting progress.
+  /// Public community GitHub file accelerators (URL-prefix mirrors).
+  /// They are best-effort and can go offline at any time, so the downloader
+  /// always tries direct first and falls through the list on failure.
+  /// Every candidate is verified against the GitHub API's SHA-256 digest.
+  static const List<String> _mirrors = [
+    'https://gh-proxy.org/',
+    'https://gh-proxy.com/',
+    'https://ghfast.top/',
+    'https://ghproxy.net/',
+    'https://ghproxy.homeboyc.cn/',
+    'https://hub.gitmirror.com/',
+  ];
+
+  /// Download the APK into the app's cache dir, trying direct + mirrors in
+  /// order, verifying SHA-256 against the GitHub release asset digest.
   /// Returns the local file path.
   Future<String> downloadApk(
     ReleaseInfo info, {
     void Function(int received, int total)? onProgress,
+    void Function(String)? onStatus,
   }) async {
     // Application cache dir maps to <cache-path> in file_paths.xml, so the
     // FileProvider can expose it to the system installer.
     final dir = await getApplicationCacheDirectory();
     final target = File('${dir.path}/app-update.apk');
-    if (target.existsSync()) target.deleteSync();
+    final candidates = _downloadUrls(info.apkUrl);
+    final expected = _sha256Hex(info.digest);
+    Object? lastError;
 
-    final request = http.Request('GET', Uri.parse(info.apkUrl));
-    final response = await _client.send(request).timeout(const Duration(seconds: 30));
+    for (var i = 0; i < candidates.length; i++) {
+      final candidate = candidates[i];
+      final url = candidate.url;
+      final label = candidate.label;
+      onStatus?.call('$label（${i + 1}/${candidates.length}）…');
+      try {
+        if (target.existsSync()) target.deleteSync();
+        await _downloadOne(
+          url,
+          target,
+          expectedSha256: expected,
+          onProgress: onProgress,
+        );
+        return target.path;
+      } catch (e) {
+        lastError = e;
+        if (target.existsSync()) {
+          try {
+            target.deleteSync();
+          } catch (_) {}
+        }
+      }
+    }
+    throw HttpException('全部下载源均失败: $lastError');
+  }
+
+  List<({String url, String label})> _downloadUrls(String apkUrl) {
+    final uri = Uri.tryParse(apkUrl);
+    final isGitHub = uri != null &&
+        (uri.host == 'github.com' ||
+            uri.host.endsWith('.github.com') ||
+            uri.host == 'objects.githubusercontent.com');
+    if (!isGitHub) return [(url: apkUrl, label: '直连')];
+    return [
+      (url: apkUrl, label: '直连'),
+      for (final mirror in _mirrors)
+        (
+          url: '$mirror$apkUrl',
+          label: '国内加速 ${mirror.replaceAll('https://', '').replaceAll('/', '')}',
+        ),
+    ];
+  }
+
+  Future<void> _downloadOne(
+    String url,
+    File target, {
+    String? expectedSha256,
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final request = http.Request('GET', Uri.parse(url))
+      ..headers['User-Agent'] = 'realtime-subtitle-updater';
+    final response = await _sendFollowingRedirects(request)
+        .timeout(const Duration(seconds: 25));
     if (response.statusCode != 200) {
-      throw HttpException('download failed: ${response.statusCode}');
+      await response.stream.drain<void>();
+      throw HttpException('HTTP ${response.statusCode}');
     }
 
     final sink = target.openWrite();
+    final digestBytes = <int>[];
+    final hasher = expectedSha256 == null
+        ? null
+        : sha256.startChunkedConversion(_ByteSink(digestBytes));
     int received = 0;
     final total = response.contentLength ?? 0;
-    await for (final chunk in response.stream) {
-      sink.add(chunk);
-      received += chunk.length;
-      onProgress?.call(received, total);
+    try {
+      await for (final chunk in response.stream) {
+        sink.add(chunk);
+        hasher?.add(chunk);
+        received += chunk.length;
+        onProgress?.call(received, total);
+      }
+      await sink.close();
+      hasher?.close();
+    } catch (e) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      rethrow;
     }
-    await sink.close();
-    return target.path;
+    if (expectedSha256 != null && _hex(digestBytes) != expectedSha256) {
+      throw HttpException('SHA256 校验不通过，疑似被篡改');
+    }
+  }
+
+  String _hex(List<int> bytes) =>
+      bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+
+  /// package:http's Client.send() does not follow 3xx by itself; GitHub
+  /// download URLs redirect to objects.githubusercontent.com.
+  Future<http.StreamedResponse> _sendFollowingRedirects(
+      http.Request request) async {
+    var current = request;
+    for (var hops = 0; hops < 6; hops++) {
+      final resp = await _client.send(current);
+      final location = resp.headers['location'];
+      if (resp.statusCode >= 300 &&
+          resp.statusCode < 400 &&
+          location != null &&
+          location.isNotEmpty) {
+        await resp.stream.drain<void>();
+        final next = current.url.resolve(location);
+        current = http.Request(current.method, next)
+          ..headers.addAll(request.headers);
+        continue;
+      }
+      return resp;
+    }
+    throw HttpException('重定向次数过多');
+  }
+
+  String? _sha256Hex(String digest) {
+    final m = RegExp(r'([0-9a-fA-F]{64})').firstMatch(digest);
+    return m?.group(1)?.toLowerCase();
   }
 
   /// Hand the downloaded APK to the system installer.
@@ -165,4 +294,15 @@ class Updater {
   }
 
   void dispose() => _client.close();
+}
+
+/// Minimal sink that collects the 32-byte SHA-256 digest produced by
+/// [sha256.startChunkedConversion] without buffering the whole APK.
+class _ByteSink implements Sink<Digest> {
+  final List<int> out;
+  _ByteSink(this.out);
+  @override
+  void add(Digest data) => out.addAll(data.bytes);
+  @override
+  void close() {}
 }

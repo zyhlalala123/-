@@ -54,13 +54,17 @@ String _reveal(String stored) {
 ///   generic   -> URL template + GET/POST form (MyMemory, Google, custom)
 ///   microsoft -> Azure Translator F0: region endpoint, subscription-key
 ///                header, JSON body [{"text":...}] (urlTemplate ignored)
+///   baidu     -> Baidu General Translation API: appId + MD5 sign with salt
+///                (urlTemplate ignored)
 ///
 /// [region] is the Azure resource region used by the microsoft provider,
 /// e.g. "eastasia" / "japaneast" / "westus".
+/// [appId] is the Baidu Translate APPID used by the baidu provider.
 class TranslateSettings {
   String name;
-  String provider; // generic / microsoft
+  String provider; // generic / microsoft / baidu
   String region; // Azure region for microsoft
+  String appId; // Baidu APPID for baidu
   String urlTemplate;
   String resultPath;
   String apiKey;
@@ -73,6 +77,7 @@ class TranslateSettings {
     this.name = 'MyMemory（免费）',
     this.provider = 'generic',
     this.region = 'eastasia',
+    this.appId = '',
     this.urlTemplate =
         'https://api.mymemory.translated.net/get?q={q}&langpair={from}|{to}&de={email}',
     this.resultPath = 'responseData.translatedText',
@@ -87,6 +92,7 @@ class TranslateSettings {
     String? name,
     String? provider,
     String? region,
+    String? appId,
     String? urlTemplate,
     String? resultPath,
     String? apiKey,
@@ -98,6 +104,7 @@ class TranslateSettings {
         name: name ?? this.name,
         provider: provider ?? this.provider,
         region: region ?? this.region,
+        appId: appId ?? this.appId,
         urlTemplate: urlTemplate ?? this.urlTemplate,
         resultPath: resultPath ?? this.resultPath,
         apiKey: apiKey ?? this.apiKey,
@@ -111,6 +118,7 @@ class TranslateSettings {
         'name': name,
         'provider': provider,
         'region': region,
+        'appId': appId,
         'urlTemplate': urlTemplate,
         'resultPath': resultPath,
         'apiKey': _hide(apiKey),
@@ -125,6 +133,7 @@ class TranslateSettings {
         // Old saved configs have no provider/region -> stay on generic path.
         provider: m['provider'] ?? 'generic',
         region: m['region'] ?? 'eastasia',
+        appId: m['appId'] ?? '',
         urlTemplate: m['urlTemplate'] ??
             'https://api.mymemory.translated.net/get?q={q}&langpair={from}|{to}&de={email}',
         resultPath: m['resultPath'] ?? 'responseData.translatedText',
@@ -164,6 +173,14 @@ class TranslateSettings {
       region: 'eastasia',
       resultPath: '0.translations.0.text',
       method: 'POST',
+      from: 'en',
+      to: 'zh-CN',
+    ),
+    TranslateSettings(
+      name: '百度翻译（需 APPID/密钥）',
+      provider: 'baidu',
+      resultPath: 'trans_result.0.dst',
+      method: 'GET',
       from: 'en',
       to: 'zh-CN',
     ),

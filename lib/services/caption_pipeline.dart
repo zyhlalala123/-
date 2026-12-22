@@ -347,9 +347,36 @@ class CaptionPipeline {
 
   /// Freeze one sentence into the wall and kick off its translation.
   /// [force] skips the short-fragment hold (used to flush a trailing fragment).
+  /// Normalize a sentence for duplicate detection: lowercase, strip spaces
+  /// and punctuation so "I know." / "i know" compare equal.
+  static String _normKey(String s) =>
+      s.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), '');
+
+  /// True when [sentence] repeats one of the last few finalized lines or the
+  /// currently held short fragment. Online ASR providers occasionally emit a
+  /// final result twice (or re-emit the previous sentence on a pause).
+  bool _isDuplicate(String sentence, {bool checkPending = true}) {
+    final key = _normKey(sentence);
+    if (key.isEmpty) return false;
+    final now = DateTime.now();
+    // Only suppress a near-identical line emitted within a short moment of
+    // the previous one. A deliberate repeat of the same line later in the
+    // dialogue must still show up.
+    for (var i = _entries.length - 1;
+        i >= 0 && i >= _entries.length - 4;
+        i--) {
+      final e = _entries[i];
+      if (now.difference(e.at) > const Duration(seconds: 2)) break;
+      if (_normKey(e.original) == key) return true;
+    }
+    return checkPending &&
+        _pendingFragment.isNotEmpty &&
+        _normKey(_pendingFragment) == key;
+  }
+
   void _finalize(String sentence, {bool force = false}) {
     var s = sentence.trim();
-    if (s.isEmpty) return;
+    if (s.isEmpty || _isDuplicate(s)) return;
 
     // Count words; a fragment that is too short to translate meaningfully is
     // held and prepended to the next sentence instead of being translated alone.
@@ -364,6 +391,10 @@ class CaptionPipeline {
       _pendingFragment = '';
       _pendingAt = null;
     }
+
+    // Guard again after merging a held fragment: the combined sentence may
+    // itself repeat a recently finalized line.
+    if (_isDuplicate(s, checkPending: false)) return;
 
     final entry = _CaptionEntry(s, DateTime.now());
     _entries.add(entry);

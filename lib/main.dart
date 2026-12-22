@@ -172,8 +172,6 @@ class _HomePageState extends State<HomePage> {
   bool _checkingUpdate = false;
   bool _downloading = false;
   double _downloadProgress = 0;
-  final _ownerCtrl = TextEditingController();
-  final _repoCtrl = TextEditingController();
 
   // Persistent controllers — created once, never rebuilt. This fixes the old
   // bug where a 500ms setState recreated controllers and reset the cursor /
@@ -181,6 +179,7 @@ class _HomePageState extends State<HomePage> {
   final _urlCtrl = TextEditingController();
   final _resultPathCtrl = TextEditingController();
   final _transKeyCtrl = TextEditingController();
+  final _transAppIdCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _regionCtrl = TextEditingController();
   final _testCtrl = TextEditingController(text: 'Hello world, this is a test.');
@@ -237,6 +236,7 @@ class _HomePageState extends State<HomePage> {
     _urlCtrl.text = _ts.urlTemplate;
     _resultPathCtrl.text = _ts.resultPath;
     _transKeyCtrl.text = _ts.apiKey;
+    _transAppIdCtrl.text = _ts.appId;
     _emailCtrl.text = _ts.email;
     _regionCtrl.text = _ts.region;
     _asrAppIdCtrl.text = _asr.appId;
@@ -244,8 +244,6 @@ class _HomePageState extends State<HomePage> {
     _asrSecretCtrl.text = _asr.secretKey;
     _asrTokenCtrl.text = _asr.accessToken;
     _asrModelCtrl.text = _asr.model;
-    _ownerCtrl.text = _updateSettings.owner;
-    _repoCtrl.text = _updateSettings.repo;
   }
 
   Future<void> _loadSettings() async {
@@ -285,6 +283,7 @@ class _HomePageState extends State<HomePage> {
       name: preset.name,
       provider: preset.provider,
       region: preset.region,
+      appId: preset.appId,
       urlTemplate: preset.urlTemplate,
       resultPath: preset.resultPath,
       apiKey: preset.apiKey,
@@ -344,21 +343,8 @@ class _HomePageState extends State<HomePage> {
 
   // ---- self-update actions ----
 
-  void _saveUpdateSettings() {
-    _updateSettings = UpdateSettings(
-      platform: 'github',
-      owner: _ownerCtrl.text.trim(),
-      repo: _repoCtrl.text.trim(),
-    );
-    AppSettings.saveUpdate(_updateSettings);
-  }
-
   Future<void> _checkUpdate() async {
-    _saveUpdateSettings();
-    if (!_updateSettings.configured) {
-      setState(() => _updateStatus = '请先填写 GitHub 用户名和仓库名');
-      return;
-    }
+    // Update source is fixed to the project's own public repo; nothing to edit.
     setState(() {
       _checkingUpdate = true;
       _updateStatus = '检查中…';
@@ -402,12 +388,19 @@ class _HomePageState extends State<HomePage> {
       _updateStatus = '下载中…';
     });
     try {
-      final path = await _updater.downloadApk(rel, onProgress: (received, total) {
-        if (!mounted) return;
-        setState(() {
-          _downloadProgress = total > 0 ? received / total : 0;
-        });
-      });
+      final path = await _updater.downloadApk(
+        rel,
+        onProgress: (received, total) {
+          if (!mounted) return;
+          setState(() {
+            _downloadProgress = total > 0 ? received / total : 0;
+          });
+        },
+        onStatus: (status) {
+          if (!mounted) return;
+          setState(() => _updateStatus = status);
+        },
+      );
       if (!mounted) return;
       setState(() => _updateStatus = '下载完成，正在调起安装…');
       final ok = await _updater.install(path);
@@ -465,6 +458,7 @@ class _HomePageState extends State<HomePage> {
     _urlCtrl.dispose();
     _resultPathCtrl.dispose();
     _transKeyCtrl.dispose();
+    _transAppIdCtrl.dispose();
     _emailCtrl.dispose();
     _regionCtrl.dispose();
     _testCtrl.dispose();
@@ -473,8 +467,6 @@ class _HomePageState extends State<HomePage> {
     _asrSecretCtrl.dispose();
     _asrTokenCtrl.dispose();
     _asrModelCtrl.dispose();
-    _ownerCtrl.dispose();
-    _repoCtrl.dispose();
     _updater.dispose();
     _pipeline.dispose();
     super.dispose();
@@ -904,6 +896,8 @@ class _HomePageState extends State<HomePage> {
 
   Widget _buildTranslateCard() {
     final isMs = _ts.provider == 'microsoft';
+    final isBaidu = _ts.provider == 'baidu';
+    final isGeneric = !isMs && !isBaidu;
     return _buildSectionCard(
       icon: Icons.translate_rounded,
       color: _C.gold,
@@ -920,6 +914,17 @@ class _HomePageState extends State<HomePage> {
                     style: TextStyle(fontSize: 11, color: _C.textSub)),
                 SizedBox(height: 2),
                 SelectableText('portal.azure.com → 创建「翻译器」资源 → 密钥和终结点',
+                    style: TextStyle(fontSize: 10, color: _C.teal)),
+              ],
+            )
+          else if (isBaidu)
+            const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('百度通用翻译：个人实名认证后每月 100 万字符免费，无需信用卡。',
+                    style: TextStyle(fontSize: 11, color: _C.textSub)),
+                SizedBox(height: 2),
+                SelectableText('fanyi-api.baidu.com → 开通通用翻译 API（高级版）→ 获取 APPID 与密钥',
                     style: TextStyle(fontSize: 10, color: _C.teal)),
               ],
             )
@@ -948,7 +953,7 @@ class _HomePageState extends State<HomePage> {
             onChanged: _applyPreset,
           ),
           const SizedBox(height: 12),
-          if (!isMs) ...[
+          if (isGeneric) ...[
             TextField(
               controller: _urlCtrl,
               onChanged: (v) => _updateTranslate(() => _ts.copyWith(urlTemplate: v)),
@@ -968,13 +973,24 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             const SizedBox(height: 10),
-          ] else ...[
+          ] else if (isMs) ...[
             TextField(
               controller: _regionCtrl,
               onChanged: (v) => _updateTranslate(() => _ts.copyWith(region: v.trim())),
               decoration: const InputDecoration(
                 labelText: 'Azure 区域（Region）',
                 hintText: '如 eastasia / japaneast，见「密钥和终结点」页',
+              ),
+            ),
+            const SizedBox(height: 10),
+          ] else ...[
+            TextField(
+              controller: _transAppIdCtrl,
+              keyboardType: TextInputType.number,
+              onChanged: (v) => _updateTranslate(() => _ts.copyWith(appId: v.trim())),
+              decoration: const InputDecoration(
+                labelText: '百度 APPID（必填）',
+                hintText: '百度翻译控制台「我的服务」处复制',
               ),
             ),
             const SizedBox(height: 10),
@@ -986,12 +1002,16 @@ class _HomePageState extends State<HomePage> {
                   controller: _transKeyCtrl,
                   onChanged: (v) => _updateTranslate(() => _ts.copyWith(apiKey: v)),
                   decoration: InputDecoration(
-                    labelText: isMs ? '订阅密钥（Azure，必填）' : 'API Key（可选）',
+                    labelText: isMs
+                        ? '订阅密钥（Azure，必填）'
+                        : isBaidu
+                            ? '百度密钥（Secret，必填）'
+                            : 'API Key（可选）',
                   ),
                   obscureText: true,
                 ),
               ),
-              if (!isMs) ...[
+              if (isGeneric) ...[
                 const SizedBox(width: 8),
                 DropdownButton<String>(
                   value: _ts.method,
@@ -1019,7 +1039,7 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
           const SizedBox(height: 14),
-          if (!isMs) ...[
+          if (isGeneric) ...[
             // MyMemory email quota block.
             Container(
               padding: const EdgeInsets.all(12),
@@ -1255,36 +1275,8 @@ class _HomePageState extends State<HomePage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const Text(
-            '从 GitHub Releases 检查新版本并直接安装，不用再手动传安装包。仓库需设为公开。',
+            '检查新版本并直接安装，不用再手动传安装包。',
             style: TextStyle(fontSize: 11, color: _C.textSub, height: 1.5),
-          ),
-          const SizedBox(height: 12),
-          const _FieldLabel('GitHub 仓库（已预填，改过才需动）'),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _ownerCtrl,
-                  onChanged: (_) => _saveUpdateSettings(),
-                  decoration: const InputDecoration(
-                    labelText: '用户名 / 组织',
-                    hintText: 'zyhlalala123',
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: _repoCtrl,
-                  onChanged: (_) => _saveUpdateSettings(),
-                  decoration: const InputDecoration(
-                    labelText: '仓库名',
-                    hintText: 'simultaneous-interpretation',
-                  ),
-                ),
-              ),
-            ],
           ),
           const SizedBox(height: 12),
           SizedBox(
